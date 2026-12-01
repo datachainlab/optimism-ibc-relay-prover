@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -34,7 +35,12 @@ type L2Client struct {
 	preimageMakerHttpClient *util.HTTPClient
 	preimageMakerEndpoint   *util.Selector[string]
 	opNodeEndpoint          string
+	supernode               *SupernodeClient
 	logger                  *log.RelayLogger
+
+	rollupConfigOnce sync.Once
+	rollupConfig     *RollupConfig
+	rollupConfigErr  error
 }
 
 func NewL2Client(chain *ethereum.Chain,
@@ -42,6 +48,7 @@ func NewL2Client(chain *ethereum.Chain,
 	preimageMakerTimeout time.Duration,
 	preimageMakerEndpoint string,
 	opNodeEndpoint string,
+	supernodeEndpoint string,
 	logger *log.RelayLogger,
 ) *L2Client {
 	return &L2Client{
@@ -50,8 +57,14 @@ func NewL2Client(chain *ethereum.Chain,
 		preimageMakerHttpClient: util.NewHTTPClient(preimageMakerTimeout),
 		preimageMakerEndpoint:   util.NewSelector(strings.Split(preimageMakerEndpoint, ",")),
 		opNodeEndpoint:          opNodeEndpoint,
+		supernode:               NewSupernodeClient(supernodeEndpoint, opNodeTimeout),
 		logger:                  logger,
 	}
+}
+
+// SuperRootAtTimestamp returns the dependency set's super root at timestamp.
+func (c *L2Client) SuperRootAtTimestamp(ctx context.Context, timestamp uint64) (*SuperRootAtTimestamp, error) {
+	return c.supernode.SuperRootAtTimestamp(ctx, timestamp)
 }
 
 func (c *L2Client) GetLatestPreimageMetadata(ctx context.Context) (*PreimageMetadata, error) {

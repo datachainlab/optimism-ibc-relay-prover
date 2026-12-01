@@ -45,6 +45,7 @@ func (c *ProverConfig) Build(chain core.Chain) (core.Prover, error) {
 		c.PreimageMakerTimeout,
 		c.PreimageMakerEndpoint,
 		c.OpNodeEndpoint,
+		c.SupernodeEndpoint,
 		logger,
 	)
 	inner := prover.NewProver(l2Chain, l1Client, l2Client,
@@ -63,6 +64,9 @@ func (c *ProverConfig) Validate() error {
 	}
 	if c.OpNodeEndpoint == "" {
 		return fmt.Errorf("OpNodeEndpoint is required")
+	}
+	if c.SupernodeEndpoint == "" {
+		return fmt.Errorf("SupernodeEndpoint is required")
 	}
 	if c.OpNodeTimeout <= time.Duration(0) {
 		return fmt.Errorf("OpNodeTimeout must be greater than 0")
