@@ -42,7 +42,7 @@ func TestMakeHeaderChanOrdering(t *testing.T) {
 		time.Sleep(time.Duration(header.Claimed%3) * 10 * time.Millisecond)
 		return &types.Header{
 			Derivation: &types.Derivation{
-				L2BlockNumber: header.Claimed,
+				ClaimedL2Timestamp: header.Claimed,
 			},
 		}, nil
 	})
@@ -52,7 +52,7 @@ func TestMakeHeaderChanOrdering(t *testing.T) {
 	for chunk := range ret {
 		require.NoError(t, chunk.Error)
 		h := chunk.Header.(*types.Header)
-		require.Equal(t, expectedSeq, h.Derivation.L2BlockNumber, "Headers should be delivered in order")
+		require.Equal(t, expectedSeq, h.Derivation.ClaimedL2Timestamp, "Headers should be delivered in order")
 		expectedSeq++
 	}
 	require.Equal(t, uint64(len(headerChunks)+1), expectedSeq, "All headers should be delivered")
@@ -81,7 +81,7 @@ func TestMakeHeaderChanConcurrency(t *testing.T) {
 		currentConcurrent.Add(-1)
 		return &types.Header{
 			Derivation: &types.Derivation{
-				L2BlockNumber: header.Claimed,
+				ClaimedL2Timestamp: header.Claimed,
 			},
 		}, nil
 	})
@@ -112,7 +112,7 @@ func TestMakeHeaderChanError(t *testing.T) {
 		}
 		return &types.Header{
 			Derivation: &types.Derivation{
-				L2BlockNumber: header.Claimed,
+				ClaimedL2Timestamp: header.Claimed,
 			},
 		}, nil
 	})
@@ -157,7 +157,7 @@ func TestMakeHeaderChanSingle(t *testing.T) {
 	ret := pr.makeHeaderChan(context.Background(), headerChunks, func(ctx context.Context, header *l2.PreimageMetadata) (core.Header, error) {
 		return &types.Header{
 			Derivation: &types.Derivation{
-				L2BlockNumber: header.Claimed,
+				ClaimedL2Timestamp: header.Claimed,
 			},
 		}, nil
 	})
@@ -166,7 +166,7 @@ func TestMakeHeaderChanSingle(t *testing.T) {
 	for chunk := range ret {
 		require.NoError(t, chunk.Error)
 		h := chunk.Header.(*types.Header)
-		require.Equal(t, uint64(100), h.Derivation.L2BlockNumber)
+		require.Equal(t, uint64(100), h.Derivation.ClaimedL2Timestamp)
 		count++
 	}
 	require.Equal(t, 1, count)
@@ -277,7 +277,7 @@ func TestMakeHeaderChanContextCancellation(t *testing.T) {
 		case <-time.After(100 * time.Millisecond):
 			return &types.Header{
 				Derivation: &types.Derivation{
-					L2BlockNumber: header.Claimed,
+					ClaimedL2Timestamp: header.Claimed,
 				},
 			}, nil
 		}

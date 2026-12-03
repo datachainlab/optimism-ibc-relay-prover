@@ -19,4 +19,6 @@ message ProverConfig {
   map<string, uint64> minimal_fork_sched = 10;
   uint64 max_header_concurrency = 11;
   string dispute_game_factory_address = 12;
+  // op-supernode endpoint serving superroot_atTimestamp for the dependency set.
+  string supernode_endpoint = 13;
 }
