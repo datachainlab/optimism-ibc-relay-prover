@@ -51,13 +51,9 @@ func (pr *Prover) Init(homePath string, timeout time.Duration, codec codec.Proto
 }
 
 func (pr *Prover) ProveState(ctx core.QueryContext, path string, value []byte) ([]byte, clienttypes.Height, error) {
-	superRootTimestamp := ctx.Height().GetRevisionHeight()
-	l2Number, err := pr.l2Client.BlockNumberAtTimestamp(ctx.Context(), superRootTimestamp)
-	if err != nil {
-		return nil, clienttypes.Height{}, errors.Wrapf(err, "failed to resolve l2 block: timestamp=%d", superRootTimestamp)
-	}
+	l2Number := ctx.Height().GetRevisionHeight()
 	proof, err := pr.l2Client.BuildStateProof(ctx.Context(), []byte(path), int64(l2Number))
-	return proof, *util.NewHeight(superRootTimestamp), err
+	return proof, *util.NewHeight(l2Number), err
 }
 
 func (pr *Prover) ProveHostConsensusState(ctx core.QueryContext, height exported.Height, consensusState exported.ConsensusState) (proof []byte, err error) {
@@ -73,15 +69,20 @@ func (pr *Prover) GetLatestFinalizedHeader(ctx context.Context) (latestFinalized
 
 	pr.GetLogger().InfoContext(ctx, "GetLatestFinalizedHeader", "claimed_l2", preimageMetadata.Claimed, "agreed_l2", preimageMetadata.Agreed, "latest_l1", preimageMetadata.L1Head)
 
-	claimed, err := pr.superRootAt(ctx, preimageMetadata.Claimed)
+	claimedTimestamp, err := pr.l2Client.TimestampAt(ctx, preimageMetadata.Claimed)
+	if err != nil {
+		return nil, errors.Wrapf(err, "failed to resolve claimed timestamp: l2Number=%d", preimageMetadata.Claimed)
+	}
+	claimed, err := pr.superRootAt(ctx, claimedTimestamp)
 	if err != nil {
 		return nil, err
 	}
 
 	header := &types.Header{
 		Derivation: &types.Derivation{
-			ClaimedPostState:   claimed[:],
-			ClaimedL2Timestamp: preimageMetadata.Claimed,
+			ClaimedPostState:     claimed[:],
+			ClaimedL2Timestamp:   claimedTimestamp,
+			ClaimedL2BlockNumber: preimageMetadata.Claimed,
 		},
 	}
 	return header, nil
@@ -116,21 +117,19 @@ func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.F
 	}
 	trustedHeight := clienttypes.NewHeight(cs.GetLatestHeight().GetRevisionNumber(), cs.GetLatestHeight().GetRevisionHeight())
 
-	pr.GetLogger().InfoContext(ctx, "Setup Headers For Update", "trustedHeight", trustedHeight.GetRevisionHeight(), "latest", latest.Derivation.ClaimedL2Timestamp)
+	pr.GetLogger().InfoContext(ctx, "Setup Headers For Update", "trustedHeight", trustedHeight.GetRevisionHeight(), "latest", latest.Derivation.ClaimedL2BlockNumber)
 
 	// No need to update
-	if trustedHeight.GetRevisionHeight() == latest.Derivation.ClaimedL2Timestamp {
-		pr.GetLogger().InfoContext(ctx, "latest is trusted", "l2_timestamp", latest.Derivation.ClaimedL2Timestamp)
+	if trustedHeight.GetRevisionHeight() == latest.Derivation.ClaimedL2BlockNumber {
+		pr.GetLogger().InfoContext(ctx, "latest is trusted", "l2", latest.Derivation.ClaimedL2BlockNumber)
 		return core.MakeHeaderStream(), nil
 	}
-	if trustedHeight.GetRevisionHeight() > latest.Derivation.ClaimedL2Timestamp {
-		pr.GetLogger().InfoContext(ctx, "past l2 header", "trusted", trustedHeight.GetRevisionHeight(), "target", latest.Derivation.ClaimedL2Timestamp)
+	if trustedHeight.GetRevisionHeight() > latest.Derivation.ClaimedL2BlockNumber {
+		pr.GetLogger().InfoContext(ctx, "past l2 header", "trusted", trustedHeight.GetRevisionHeight(), "target", latest.Derivation.ClaimedL2BlockNumber)
 		return core.MakeHeaderStream(), nil
 	}
 
-	// The client height is a super root timestamp, which is what the preimage metadata is
-	// keyed by, so the trusted point needs no translation.
-	preimageMetadataList, err := pr.l2Client.ListPreimageMetadata(ctx, trustedHeight.RevisionHeight, latest.Derivation.ClaimedL2Timestamp)
+	preimageMetadataList, err := pr.l2Client.ListPreimageMetadata(ctx, trustedHeight.RevisionHeight, latest.Derivation.ClaimedL2BlockNumber)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to list preimage metadata : trusted height=%d", trustedHeight.RevisionHeight)
 	}
@@ -145,29 +144,38 @@ func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.F
 
 		agreedDeterministicL1Period, agreedL1, _, err := pr.getDeterministicL1Header(ctx, metadata.Agreed)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to get deterministic l1 header: agreed timestamp=%d", metadata.Agreed)
+			return nil, errors.Wrapf(err, "failed to get deterministic l1 header: agreed=%d", metadata.Agreed)
 		}
 		claimedDeterministicL1Period, claimedL1, claimedOutput, err := pr.getDeterministicL1Header(ctx, metadata.Claimed)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to get deterministic l1 header: claimed timestamp=%d", metadata.Claimed)
+			return nil, errors.Wrapf(err, "failed to get deterministic l1 header: claimed=%d", metadata.Claimed)
 		}
 
-		agreedSuperRoot, err := pr.superRootAt(ctx, metadata.Agreed)
+		agreedTimestamp, err := pr.l2Client.TimestampAt(ctx, metadata.Agreed)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to resolve agreed timestamp: l2Number=%d", metadata.Agreed)
+		}
+		claimedTimestamp, err := pr.l2Client.TimestampAt(ctx, metadata.Claimed)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to resolve claimed timestamp: l2Number=%d", metadata.Claimed)
+		}
+
+		agreedSuperRoot, err := pr.superRootAt(ctx, agreedTimestamp)
 		if err != nil {
 			return nil, err
 		}
-		claimedSuperRoot, err := pr.superRootAt(ctx, metadata.Claimed)
+		claimedSuperRoot, err := pr.superRootAt(ctx, claimedTimestamp)
 		if err != nil {
 			return nil, err
 		}
 
 		pr.GetLogger().InfoContext(ctx, "header chunk",
-			"agreed_timestamp", metadata.Agreed,
+			"agreed_l2", metadata.Agreed,
 			"agreed_l1_slot", agreedL1.ConsensusUpdate.FinalizedHeader.Slot,
 			"agreed_l1_signature_slot", agreedL1.ConsensusUpdate.SignatureSlot,
 			"agreed_deterministic_l1_period", agreedDeterministicL1Period,
-			"claimed_timestamp", metadata.Claimed,
-			"claimed_l2", claimedOutput.BlockRef.Number,
+			"claimed_l2", metadata.Claimed,
+			"claimed_l2_timestamp", claimedTimestamp,
 			"claimed_l1_slot", claimedL1.ConsensusUpdate.FinalizedHeader.Slot,
 			"claimed_l1_signature_slot", claimedL1.ConsensusUpdate.SignatureSlot,
 			"claimed_deterministic_l1_period", claimedDeterministicL1Period,
@@ -179,9 +187,10 @@ func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.F
 		ih := &types.Header{
 			TrustedHeight: util.NewHeight(metadata.Agreed),
 			Derivation: &types.Derivation{
-				AgreedPreState:     agreedSuperRoot[:],
-				ClaimedPostState:   claimedSuperRoot[:],
-				ClaimedL2Timestamp: metadata.Claimed,
+				AgreedPreState:       agreedSuperRoot[:],
+				ClaimedPostState:     claimedSuperRoot[:],
+				ClaimedL2Timestamp:   claimedTimestamp,
+				ClaimedL2BlockNumber: metadata.Claimed,
 			},
 		}
 		ih.AccountUpdate, err = pr.l2Client.BuildAccountUpdate(ctx, claimedOutput.BlockRef.Number)
@@ -223,14 +232,21 @@ func (pr *Prover) CheckRefreshRequired(ctx context.Context, counterparty core.Ch
 		return false, errors.Wrapf(err, "failed to unpack client state")
 	}
 
-	// The client height and the preimage metadata are both super root timestamps.
-	lcLastTimestamp := time.Unix(int64(cs.GetLatestHeight().GetRevisionHeight()), 0)
+	lcLast, err := pr.l2Client.TimestampAt(ctx, cs.GetLatestHeight().GetRevisionHeight())
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to resolve client timestamp: l2Number=%d", cs.GetLatestHeight().GetRevisionHeight())
+	}
+	lcLastTimestamp := time.Unix(int64(lcLast), 0)
 
 	latestPreimageMetadata, err := pr.l2Client.GetLatestPreimageMetadata(ctx)
 	if err != nil {
 		return false, errors.Wrapf(err, "failed to get latest preimage metadata")
 	}
-	latestTimestamp := time.Unix(int64(latestPreimageMetadata.Claimed), 0)
+	latest, err := pr.l2Client.TimestampAt(ctx, latestPreimageMetadata.Claimed)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to resolve latest timestamp: l2Number=%d", latestPreimageMetadata.Claimed)
+	}
+	latestTimestamp := time.Unix(int64(latest), 0)
 
 	elapsedTime := latestTimestamp.Sub(lcLastTimestamp)
 
@@ -258,24 +274,23 @@ func (pr *Prover) CreateInitialLightClientState(ctx context.Context, height expo
 }
 
 func (pr *Prover) createInitialLightClientState(ctx context.Context, height exported.Height) (exported.ClientState, exported.ConsensusState, error) {
-	// The height is a super root timestamp.
-	var superRootTimestamp uint64
+	var l2Number uint64
 	if height != nil {
-		superRootTimestamp = height.GetRevisionHeight()
+		l2Number = height.GetRevisionHeight()
 	} else {
 		preimageMetadata, err := pr.l2Client.GetLatestPreimageMetadata(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		superRootTimestamp = preimageMetadata.Claimed
+		l2Number = preimageMetadata.Claimed
+	}
+	superRootTimestamp, err := pr.l2Client.TimestampAt(ctx, l2Number)
+	if err != nil {
+		return nil, nil, errors.Wrapf(err, "failed to resolve timestamp: l2Number=%d", l2Number)
 	}
 	superRoot, err := pr.superRootAt(ctx, superRootTimestamp)
 	if err != nil {
 		return nil, nil, err
-	}
-	l2Number, err := pr.l2Client.BlockNumberAtTimestamp(ctx, superRootTimestamp)
-	if err != nil {
-		return nil, nil, errors.Wrapf(err, "failed to resolve l2 block: timestamp=%d", superRootTimestamp)
 	}
 	l2Output, err := pr.l2Client.OutputAtBlock(ctx, l2Number)
 	if err != nil {
@@ -313,7 +328,7 @@ func (pr *Prover) createInitialLightClientState(ctx context.Context, height expo
 		ChainId:            chainID.Uint64(),
 		IbcStoreAddress:    pr.l2Client.Config().IBCAddress().Bytes(),
 		IbcCommitmentsSlot: lcrelay.IBCCommitmentsSlot(),
-		LatestHeight:       util.NewHeight(superRootTimestamp),
+		LatestHeight:       util.NewHeight(l2Number),
 		Frozen:             false,
 		L1Config:           l1Config,
 		FaultDisputeGameConfig: &types.FaultDisputeGameConfig{
@@ -359,12 +374,8 @@ func (pr *Prover) SetupForRelay(ctx context.Context) error {
 }
 
 // getDeterministicL1Header retrieves a deterministic L1 header and the tracked chain's output
-// response at a super root timestamp.
-func (pr *Prover) getDeterministicL1Header(ctx context.Context, timestamp uint64) (uint64, *types.L1Header, *l2.OutputResponse, error) {
-	l2Number, err := pr.l2Client.BlockNumberAtTimestamp(ctx, timestamp)
-	if err != nil {
-		return 0, nil, nil, errors.Wrapf(err, "failed to resolve l2 block: timestamp=%d", timestamp)
-	}
+// response at a block of the tracked chain.
+func (pr *Prover) getDeterministicL1Header(ctx context.Context, l2Number uint64) (uint64, *types.L1Header, *l2.OutputResponse, error) {
 	l2Output, err := pr.l2Client.OutputAtBlock(ctx, l2Number)
 	if err != nil {
 		return 0, nil, nil, errors.Wrapf(err, "failed to get output at block: l2Number=%d", l2Number)

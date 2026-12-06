@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/cockroachdb/errors"
@@ -37,10 +36,6 @@ type L2Client struct {
 	opNodeEndpoint          string
 	supernode               *SupernodeClient
 	logger                  *log.RelayLogger
-
-	rollupConfigOnce sync.Once
-	rollupConfig     *RollupConfig
-	rollupConfigErr  error
 }
 
 func NewL2Client(chain *ethereum.Chain,

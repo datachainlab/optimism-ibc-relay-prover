@@ -14,11 +14,8 @@ func (*Header) ClientType() string {
 	return ClientType
 }
 
-// GetHeight returns the super root timestamp. The superchain state transition runs once per
-// second while a chain's block time is longer, so a chain's block number cannot identify a
-// superchain state.
 func (h *Header) GetHeight() exported.Height {
-	return clienttypes.NewHeight(0, h.Derivation.ClaimedL2Timestamp)
+	return clienttypes.NewHeight(0, h.Derivation.ClaimedL2BlockNumber)
 }
 
 func (h *Header) ValidateBasic() error {
@@ -40,10 +37,10 @@ func (h *Header) ToLog() []interface{} {
 	})
 	var args []interface{}
 	if h.Derivation != nil {
-		args = append(args, "claimed_l2_timestamp", h.Derivation.ClaimedL2Timestamp)
+		args = append(args, "claimed_l2", h.Derivation.ClaimedL2BlockNumber, "claimed_l2_timestamp", h.Derivation.ClaimedL2Timestamp)
 	}
 	if h.TrustedHeight != nil {
-		args = append(args, "trusted_l2_timestamp", h.TrustedHeight.GetRevisionHeight())
+		args = append(args, "trusted_l2", h.TrustedHeight.GetRevisionHeight())
 	}
 	return append(args, "l1_t2d", trustedToDeterministicNums, "l1_d2l", deterministicToLatestNums)
 }

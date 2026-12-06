@@ -55,9 +55,18 @@ message L1Header {
 }
 
 message Derivation {
+  // The super root the transition starts from. Must equal ConsensusState.super_root at
+  // the trusted height.
   bytes agreed_pre_state = 1;
+  // The super root the transition is claimed to reach.
   bytes claimed_post_state = 2;
+  // The timestamp claimed_post_state is taken at. The transition advances one second at a
+  // time until it reaches this, and it must be the timestamp of a block of the chain
+  // identified by ClientState.chain_id.
   uint64 claimed_l2_timestamp = 3;
+  // That block's number, which is the height this header updates the client to. It is not
+  // an input to the transition; it is checked against the block the transition reached.
+  uint64 claimed_l2_block_number = 4;
 }
 
 message Header {
@@ -73,11 +82,8 @@ message Header {
 }
 
 message ConsensusState {
-  // storage_root and timestamp belong to the chain identified by ClientState.chain_id.
   bytes storage_root = 1;
   uint64 timestamp = 2;
-  // The super root over every chain in the dependency set. Its timestamp is the client's
-  // height, so it is not repeated here.
   bytes super_root = 3;
 
   uint64 l1_slot = 4;

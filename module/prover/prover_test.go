@@ -148,9 +148,10 @@ func (ts *ProverTestSuite) TestCheckRefreshRequired() {
 	ctx := context.Background()
 	latestMetadata, err := ts.prover.l2Client.GetLatestPreimageMetadata(ctx)
 	ts.Require().NoError(err)
-	// The preimage metadata is keyed by super root timestamps.
-	latestTimestamp := latestMetadata.Claimed
-	trustedTimestamp := latestMetadata.Agreed
+	latestTimestamp, err := ts.prover.l2Client.TimestampAt(ctx, latestMetadata.Claimed)
+	ts.Require().NoError(err)
+	trustedTimestamp, err := ts.prover.l2Client.TimestampAt(ctx, latestMetadata.Agreed)
+	ts.Require().NoError(err)
 
 	ts.prover.trustingPeriod = time.Duration(latestTimestamp-trustedTimestamp) * time.Second
 	ts.prover.refreshThresholdRate = &lctypes.Fraction{
@@ -233,7 +234,7 @@ func (ts *ProverTestSuite) setupHeadersForUpdate(index int) []core.Header {
 		ts.Require().True(len(ih.AccountUpdate.AccountStorageRoot) > 0)
 		ts.Require().True(len(ih.DeterministicToLatest) > 0)
 		ts.Require().Equal(ih.TrustedHeight.RevisionHeight, nextTrusted, i)
-		nextTrusted = ih.Derivation.ClaimedL2Timestamp
+		nextTrusted = ih.Derivation.ClaimedL2BlockNumber
 		if i > 0 {
 			for j, t2d := range ih.TrustedToDeterministic {
 				ts.Require().True(t2d.ExecutionUpdate.BlockNumber >= lastT2D)
@@ -271,7 +272,7 @@ func (ts *ProverTestSuite) TestMakeHeaderChan() {
 		println("run header", header.Claimed)
 		return &types.Header{
 			Derivation: &types.Derivation{
-				ClaimedL2Timestamp: header.Claimed,
+				ClaimedL2BlockNumber: header.Claimed,
 			},
 		}, nil
 	})
@@ -282,7 +283,7 @@ func (ts *ProverTestSuite) TestMakeHeaderChan() {
 		next++
 		ts.Require().NoError(chunk.Error)
 		h := chunk.Header.(*types.Header)
-		ts.Require().Equal(h.Derivation.ClaimedL2Timestamp, next)
+		ts.Require().Equal(h.Derivation.ClaimedL2BlockNumber, next)
 		println("finish", next)
 	}
 	ts.Require().Equal(next, uint64(len(headerChunks)))
