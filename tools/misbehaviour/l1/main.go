@@ -58,6 +58,8 @@ func run(ctx context.Context) error {
 		10*time.Second,
 		"http://localhost:10080",
 		"",
+		// An L1 misbehaviour never reads a super root, so it needs no supernode.
+		"",
 		log.GetLogger().WithModule("l2"),
 	)
 	latestMetadata, err := proverL2Client.GetLatestPreimageMetadata(ctx)
@@ -122,7 +124,7 @@ func run(ctx context.Context) error {
 		L1NextSyncCommittee:    l1InitialState.NextSyncCommittee.AggregatePubkey,
 		L1Timestamp:            l1InitialState.Timestamp,
 		// unused
-		OutputRoot:  make([]byte, 32),
+		SuperRoot:   make([]byte, 32),
 		StorageRoot: make([]byte, 32),
 	}
 

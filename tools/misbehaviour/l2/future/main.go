@@ -76,7 +76,14 @@ func run(ctx context.Context) error {
 	l1Header.ExecutionUpdate = snapshotExecutionUpdate
 	fmt.Printf("l1 state root=%s\n", common.Bytes2Hex(l1Header.ExecutionUpdate.StateRoot))
 
-	l1InitialState, err := config.ProverL1Client.BuildInitialState(ctx, l1Header.ExecutionUpdate.BlockNumber)
+	// The trusted state has to hold the committee that signed this header. A light client
+	// update is signed a period after the header it finalizes, and a state built at period p
+	// verifies signatures from p+1, so start from the period before the signature's.
+	signaturePeriod := config.ProverL1Client.PeriodAtSlot(l1Header.ConsensusUpdate.SignatureSlot)
+	if signaturePeriod == 0 {
+		return errors.New("signature slot is in the first sync committee period")
+	}
+	l1InitialState, err := config.ProverL1Client.BuildInitialStateAtPeriod(ctx, signaturePeriod-1)
 	if err != nil {
 		return errors.WithStack(err)
 	}
@@ -180,7 +187,7 @@ func run(ctx context.Context) error {
 	}
 
 	consState := types.ConsensusState{
-		OutputRoot: make([]byte, 32), // unused
+		SuperRoot: make([]byte, 32), // unused: a future game is judged by timestamp alone
 		// The light client compares this against the resolved super root's timestamp
 		Timestamp:              trustedL2Header.Time,
 		L1Slot:                 l1InitialState.Slot,
