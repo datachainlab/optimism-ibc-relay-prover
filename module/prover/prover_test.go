@@ -127,7 +127,7 @@ func (ts *ProverTestSuite) TestGetLatestFinalizedHeader() {
 	h := header.(*types.Header)
 	ts.Require().True(h.Derivation.ClaimedL2Timestamp > 0)
 	// The claimed post state is the dependency set's super root, not the tracked chain's output root.
-	superRoot, err := ts.prover.superRootAt(context.Background(), h.Derivation.ClaimedL2Timestamp)
+	superRoot, err := ts.prover.l2Client.SuperRootAtTimestamp(context.Background(), h.Derivation.ClaimedL2Timestamp)
 	ts.Require().NoError(err)
 	ts.Require().Equal(h.Derivation.ClaimedPostState, superRoot[:])
 }

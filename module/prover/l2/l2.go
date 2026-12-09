@@ -57,9 +57,16 @@ func NewL2Client(chain *ethereum.Chain,
 	}
 }
 
-// SuperRootAtTimestamp returns the dependency set's super root at timestamp.
-func (c *L2Client) SuperRootAtTimestamp(ctx context.Context, timestamp uint64) (*SuperRootAtTimestamp, error) {
-	return c.supernode.SuperRootAtTimestamp(ctx, timestamp)
+// SuperRootAtTimestamp returns the dependency set's super root commitment at timestamp.
+func (c *L2Client) SuperRootAtTimestamp(ctx context.Context, timestamp uint64) (common.Hash, error) {
+	resp, err := c.supernode.SuperRootAtTimestamp(ctx, timestamp)
+	if err != nil {
+		return common.Hash{}, errors.Wrapf(err, "failed to get super root: timestamp=%d", timestamp)
+	}
+	if resp.Data == nil {
+		return common.Hash{}, errors.Newf("no super root at timestamp %d", timestamp)
+	}
+	return resp.Data.SuperRoot, nil
 }
 
 func (c *L2Client) GetLatestPreimageMetadata(ctx context.Context) (*PreimageMetadata, error) {

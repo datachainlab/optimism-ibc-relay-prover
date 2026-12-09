@@ -73,7 +73,7 @@ func (pr *Prover) GetLatestFinalizedHeader(ctx context.Context) (latestFinalized
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to resolve claimed timestamp: l2Number=%d", preimageMetadata.Claimed)
 	}
-	claimed, err := pr.superRootAt(ctx, claimedTimestamp)
+	claimed, err := pr.l2Client.SuperRootAtTimestamp(ctx, claimedTimestamp)
 	if err != nil {
 		return nil, err
 	}
@@ -86,18 +86,6 @@ func (pr *Prover) GetLatestFinalizedHeader(ctx context.Context) (latestFinalized
 		},
 	}
 	return header, nil
-}
-
-// superRootAt returns the dependency set's super root commitment at timestamp.
-func (pr *Prover) superRootAt(ctx context.Context, timestamp uint64) (common.Hash, error) {
-	resp, err := pr.l2Client.SuperRootAtTimestamp(ctx, timestamp)
-	if err != nil {
-		return common.Hash{}, errors.Wrapf(err, "failed to get super root: timestamp=%d", timestamp)
-	}
-	if resp.Data == nil {
-		return common.Hash{}, errors.Newf("no super root at timestamp %d", timestamp)
-	}
-	return resp.Data.SuperRoot, nil
 }
 
 func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.FinalityAwareChain, latestFinalizedHeader core.Header) (<-chan *core.HeaderOrError, error) {
@@ -142,11 +130,11 @@ func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.F
 			return nil, errors.Wrapf(err, "failed to get latest l1 header: l1Number=%s", metadata.L1Head.String())
 		}
 
-		agreedDeterministicL1Period, agreedL1, _, err := pr.getDeterministicL1Header(ctx, metadata.Agreed)
+		agreedDeterministicL1Period, agreedL1, err := pr.getDeterministicL1Header(ctx, metadata.Agreed)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to get deterministic l1 header: agreed=%d", metadata.Agreed)
 		}
-		claimedDeterministicL1Period, claimedL1, claimedOutput, err := pr.getDeterministicL1Header(ctx, metadata.Claimed)
+		claimedDeterministicL1Period, claimedL1, err := pr.getDeterministicL1Header(ctx, metadata.Claimed)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to get deterministic l1 header: claimed=%d", metadata.Claimed)
 		}
@@ -160,11 +148,11 @@ func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.F
 			return nil, errors.Wrapf(err, "failed to resolve claimed timestamp: l2Number=%d", metadata.Claimed)
 		}
 
-		agreedSuperRoot, err := pr.superRootAt(ctx, agreedTimestamp)
+		agreedSuperRoot, err := pr.l2Client.SuperRootAtTimestamp(ctx, agreedTimestamp)
 		if err != nil {
 			return nil, err
 		}
-		claimedSuperRoot, err := pr.superRootAt(ctx, claimedTimestamp)
+		claimedSuperRoot, err := pr.l2Client.SuperRootAtTimestamp(ctx, claimedTimestamp)
 		if err != nil {
 			return nil, err
 		}
@@ -193,9 +181,9 @@ func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.F
 				ClaimedL2BlockNumber: metadata.Claimed,
 			},
 		}
-		ih.AccountUpdate, err = pr.l2Client.BuildAccountUpdate(ctx, claimedOutput.BlockRef.Number)
+		ih.AccountUpdate, err = pr.l2Client.BuildAccountUpdate(ctx, metadata.Claimed)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to build account update: number=%d", claimedOutput.BlockRef.Number)
+			return nil, errors.Wrapf(err, "failed to build account update: number=%d", metadata.Claimed)
 		}
 		ih.TrustedToDeterministic, err = pr.l1Client.GetSyncCommitteesFromAgreedToClaimed(ctx, agreedDeterministicL1Period, claimedDeterministicL1Period, claimedL1)
 		if err != nil {
@@ -207,7 +195,7 @@ func (pr *Prover) SetupHeadersForUpdate(ctx context.Context, counterparty core.F
 		}
 		preimage, err := pr.l2Client.GetPreimage(ctx, metadata)
 		if err != nil {
-			return nil, errors.Wrapf(err, "failed to get preimages: claimed=%d ", claimedOutput.BlockRef.Number)
+			return nil, errors.Wrapf(err, "failed to get preimages: claimed=%d ", metadata.Claimed)
 		}
 		ih.Preimages = preimage
 
@@ -288,7 +276,7 @@ func (pr *Prover) createInitialLightClientState(ctx context.Context, height expo
 	if err != nil {
 		return nil, nil, errors.Wrapf(err, "failed to resolve timestamp: l2Number=%d", l2Number)
 	}
-	superRoot, err := pr.superRootAt(ctx, superRootTimestamp)
+	superRoot, err := pr.l2Client.SuperRootAtTimestamp(ctx, superRootTimestamp)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -373,23 +361,23 @@ func (pr *Prover) SetupForRelay(ctx context.Context) error {
 	return nil
 }
 
-// getDeterministicL1Header retrieves a deterministic L1 header and the tracked chain's output
-// response at a block of the tracked chain.
-func (pr *Prover) getDeterministicL1Header(ctx context.Context, l2Number uint64) (uint64, *types.L1Header, *l2.OutputResponse, error) {
+// getDeterministicL1Header retrieves a deterministic L1 header for the L1 origin of a block of
+// the tracked chain.
+func (pr *Prover) getDeterministicL1Header(ctx context.Context, l2Number uint64) (uint64, *types.L1Header, error) {
 	l2Output, err := pr.l2Client.OutputAtBlock(ctx, l2Number)
 	if err != nil {
-		return 0, nil, nil, errors.Wrapf(err, "failed to get output at block: l2Number=%d", l2Number)
+		return 0, nil, errors.Wrapf(err, "failed to get output at block: l2Number=%d", l2Number)
 	}
 	l1Origin := l2Output.BlockRef.L1Origin.Number
 	period, err := pr.l1Client.GetPreviousPeriodByBlockNumber(ctx, l1Origin)
 	if err != nil {
-		return 0, nil, nil, errors.Wrapf(err, "failed to get period by blockNumber=%d", l1Origin)
+		return 0, nil, errors.Wrapf(err, "failed to get period by blockNumber=%d", l1Origin)
 	}
 	l1header, err := pr.l1Client.BuildNextSyncCommitteeUpdate(ctx, period, nil)
 	if err != nil {
-		return 0, nil, nil, errors.Wrapf(err, "failed to get l1 consensus: l1Number=%d", l2Output.BlockRef.L1Origin.Number)
+		return 0, nil, errors.Wrapf(err, "failed to get l1 consensus: l1Number=%d", l1Origin)
 	}
-	return period, l1header, l2Output, nil
+	return period, l1header, nil
 }
 
 func (pr *Prover) makeHeaderChan(ctx context.Context, requests []*l2.PreimageMetadata, fn func(context.Context, *l2.PreimageMetadata) (core.Header, error)) <-chan *core.HeaderOrError {
