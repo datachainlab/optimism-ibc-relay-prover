@@ -16,9 +16,9 @@ import (
 	"github.com/datachainlab/optimism-ibc-relay-prover/module/prover/l1"
 	"github.com/datachainlab/optimism-ibc-relay-prover/module/prover/l2"
 	"github.com/datachainlab/optimism-ibc-relay-prover/module/types"
+	"github.com/ethereum-optimism/optimism/op-core/predeploys"
 	bindings2 "github.com/ethereum-optimism/optimism/op-e2e/bindings"
 	"github.com/ethereum-optimism/optimism/op-node/bindings"
-	"github.com/ethereum-optimism/optimism/op-service/predeploys"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -359,6 +359,50 @@ func UnpackGameId(gameId [32]byte) (uint64, uint64, common.Address) {
 	timestamp := big.NewInt(0).SetBytes(gameId[4:12]).Uint64()
 	gameAddress := gameId[12:]
 	return gameType, timestamp, common.BytesToAddress(gameAddress)
+}
+
+// FindGameBefore returns the newest game of targetGameType whose own L1 head is below
+// l1BlockNumber. A game anchors to the L1 head its proposer saw, so a recent one sits ahead
+// of what the light client has finalized, and the history between the two cannot be built.
+func FindGameBefore(
+	ctx context.Context,
+	config *Config,
+	targetGameType uint32,
+	l1BlockNumber uint64,
+) (bindings.IDisputeGameFactoryGameSearchResult, error) {
+	var empty bindings.IDisputeGameFactoryGameSearchResult
+	gameCount, err := config.DisputeGameFactoryCaller.GameCount(nil)
+	if err != nil {
+		return empty, errors.WithStack(err)
+	}
+	for index := gameCount.Int64() - 1; index >= 0; index-- {
+		results, err := config.DisputeGameFactoryCaller.FindLatestGames(
+			nil, targetGameType, big.NewInt(index), big.NewInt(1))
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		if len(results) == 0 {
+			continue
+		}
+		_, _, gameAddress := UnpackGameId(results[0].Metadata)
+		caller, err := bindings2.NewFaultDisputeGameCaller(gameAddress, config.L1Client)
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		gameL1Head, err := caller.L1Head(nil)
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		header, err := config.L1Client.HeaderByHash(ctx, gameL1Head)
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		if header.Number.Uint64() < l1BlockNumber {
+			fmt.Printf("game index=%d l1Head=%d is before l1=%d\n", index, header.Number, l1BlockNumber)
+			return results[0], nil
+		}
+	}
+	return empty, errors.Errorf("no game of type %d was created before l1 block %d", targetGameType, l1BlockNumber)
 }
 
 func CreateGameProof(

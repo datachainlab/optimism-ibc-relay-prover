@@ -38,20 +38,12 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return errors.WithStack(err)
 	}
-	start := gameCount.Int64() - 1
-	if start < 0 {
-		return errors.Errorf("Insufficient games start=%d", start)
+	if gameCount.Sign() == 0 {
+		return errors.New("no games have been created")
 	}
 	gameType, err := l2.GameType()
 	if err != nil {
 		return errors.WithStack(err)
-	}
-	results, err := config.DisputeGameFactoryCaller.FindLatestGames(nil, gameType, big.NewInt(start), big.NewInt(1))
-	if err != nil {
-		return errors.WithStack(err)
-	}
-	if len(results) == 0 {
-		return errors.Errorf("no game found for gameType=%d, start=%d", gameType, start)
 	}
 
 	// Get finalized L1
@@ -75,6 +67,13 @@ func run(ctx context.Context) error {
 	}
 	l1Header.ExecutionUpdate = snapshotExecutionUpdate
 	fmt.Printf("l1 state root=%s\n", common.Bytes2Hex(l1Header.ExecutionUpdate.StateRoot))
+
+	// The game has to predate what the client has finalized, or there is no L1 history
+	// between the two for the misbehaviour to carry.
+	game, err := l2.FindGameBefore(ctx, config, gameType, l1Header.ExecutionUpdate.BlockNumber)
+	if err != nil {
+		return errors.WithStack(err)
+	}
 
 	// The trusted state has to hold the committee that signed this header. A light client
 	// update is signed a period after the header it finalizes, and a state built at period p
@@ -103,7 +102,7 @@ func run(ctx context.Context) error {
 	}
 
 	// Get resolved
-	superRoot, resolvedFaultDisputeGame, caller, err := l2.CreateGameProof(ctx, gameType, config, l1Header.ExecutionUpdate, results[0])
+	superRoot, resolvedFaultDisputeGame, caller, err := l2.CreateGameProof(ctx, gameType, config, l1Header.ExecutionUpdate, game)
 	if err != nil {
 		return errors.WithStack(err)
 	}
@@ -148,7 +147,7 @@ func run(ctx context.Context) error {
 			StateRoot:   submittedL1EthHeader.Root[:],
 		},
 	}
-	_, sealedFaultDisputeGame, _, err := l2.CreateGameProof(ctx, gameType, config, submittedL1Header.ExecutionUpdate, results[0])
+	_, sealedFaultDisputeGame, _, err := l2.CreateGameProof(ctx, gameType, config, submittedL1Header.ExecutionUpdate, game)
 	if err != nil {
 		return errors.WithStack(err)
 	}
