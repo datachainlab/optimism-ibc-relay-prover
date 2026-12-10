@@ -7,9 +7,11 @@ on:
   pull_request:
 
 env:
-  DEVNET_REF: v1.6.0-rc5
-  OP_TAG: op-node/v1.19.8
-  PREIMAGE_MAKER_REF: v0.5.1
+  DEVNET_REF: v2.0.0-rc3
+  # op-node/v1.22.0 is the same commit as op-reth/v2.11.0, kona-node/v1.13.0 and
+  # op-supernode/v1.2.1, so one tag pins the whole stack the proof is exercised against.
+  OP_TAG: op-node/v1.22.0
+  PREIMAGE_MAKER_REF: feature/lagoon
   KURTOSIS_VERSION: 1.18.1
 
 jobs:

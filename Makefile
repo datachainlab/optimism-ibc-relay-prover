@@ -27,8 +27,8 @@ PREIMAGE_MAKER ?= ../
 .PHONY: set-port
 set-port:
 	$(PREIMAGE_MAKER)/optimism-preimage-maker/scripts/port.sh
-	@L2_ROLLUP_PORT=$$(jq -r '.l2RollupPort' hostPort.json);\
-    L2_GETH_PORT=$$(jq -r '.l2GethPort' hostPort.json);\
+	@L2_ROLLUP_PORT=$$(jq -r '.chains[0].rollupPort' hostPort.json);\
+    L2_GETH_PORT=$$(jq -r '.chains[0].gethPort' hostPort.json);\
     L1_GETH_PORT=$$(jq -r '.l1GethPort' hostPort.json);\
     L1_BEACON_PORT=$$(jq -r '.l1BeaconPort' hostPort.json);\
     scripts/template.sh $$L2_ROLLUP_PORT $$L2_GETH_PORT $${L1_BEACON_PORT} $$L1_GETH_PORT

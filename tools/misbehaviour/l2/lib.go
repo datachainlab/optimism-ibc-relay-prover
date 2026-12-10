@@ -16,19 +16,26 @@ import (
 	"github.com/datachainlab/optimism-ibc-relay-prover/module/prover/l1"
 	"github.com/datachainlab/optimism-ibc-relay-prover/module/prover/l2"
 	"github.com/datachainlab/optimism-ibc-relay-prover/module/types"
+	"github.com/ethereum-optimism/optimism/op-core/predeploys"
 	bindings2 "github.com/ethereum-optimism/optimism/op-e2e/bindings"
 	"github.com/ethereum-optimism/optimism/op-node/bindings"
-	"github.com/ethereum-optimism/optimism/op-service/predeploys"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/ethclient"
+	"github.com/ethereum/go-ethereum/rpc"
 	"github.com/hyperledger-labs/yui-relayer/log"
 )
 
 type HostPort struct {
-	L1BeaconPort int `json:"l1BeaconPort"`
-	L1GethPort   int `json:"l1GethPort"`
-	L2GethPort   int `json:"l2GethPort"`
+	L1BeaconPort  int `json:"l1BeaconPort"`
+	L1GethPort    int `json:"l1GethPort"`
+	SupernodePort int `json:"supernodePort"`
+	Chains        []struct {
+		ChainID    uint64 `json:"chainId"`
+		RollupPort int    `json:"rollupPort"`
+		GethPort   int    `json:"gethPort"`
+	} `json:"chains"`
 }
 
 type Config struct {
@@ -36,8 +43,24 @@ type Config struct {
 	ProverL2Client            *l2.L2Client
 	L1Client                  *ethclient.Client
 	L2Client                  *ethclient.Client
+	SupernodeEndpoint         string
 	DisputeGameFactoryCaller  *bindings.DisputeGameFactoryCaller
 	DisputeGameFactoryAddress common.Address
+}
+
+// superRootAtTimestamp is the part of op-supernode's response this tool reads. The prover
+// itself needs only the commitment, so it keeps a narrower type of its own.
+type superRootAtTimestamp struct {
+	Data *struct {
+		Super struct {
+			Timestamp hexutil.Uint64 `json:"timestamp"`
+			Chains    []struct {
+				ChainID string      `json:"ChainID"`
+				Output  common.Hash `json:"Output"`
+			} `json:"chains"`
+		} `json:"super"`
+		SuperRoot common.Hash `json:"super_root"`
+	} `json:"data,omitempty"`
 }
 
 func NewConfig(ctx context.Context) (*Config, error) {
@@ -57,7 +80,11 @@ func NewConfig(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, errors.WithStack(err)
 	}
-	l2Client, err := ethclient.Dial(fmt.Sprintf("http://localhost:%d", hostPort.L2GethPort))
+	if len(hostPort.Chains) == 0 {
+		return nil, errors.New("hostPort.json has no chains")
+	}
+	// The tracked chain is the first one, as it is everywhere else in this stack.
+	l2Client, err := ethclient.Dial(fmt.Sprintf("http://localhost:%d", hostPort.Chains[0].GethPort))
 	if err != nil {
 		return nil, errors.WithStack(err)
 	}
@@ -72,10 +99,12 @@ func NewConfig(ctx context.Context) (*Config, error) {
 	if err != nil {
 		return nil, errors.WithStack(err)
 	}
+	supernodeEndpoint := fmt.Sprintf("http://localhost:%d", hostPort.SupernodePort)
 	proverL2Client := l2.NewL2Client(nil, 10*time.Second,
 		10*time.Second,
 		"http://localhost:10080",
 		"",
+		supernodeEndpoint,
 		log.GetLogger().WithModule("l2"),
 	)
 	disputeGameFactoryCaller, err := bindings.NewDisputeGameFactoryCaller(disputeGameFactoryProxyAddr, l1Client)
@@ -87,6 +116,7 @@ func NewConfig(ctx context.Context) (*Config, error) {
 		ProverL2Client:            proverL2Client,
 		L1Client:                  l1Client,
 		L2Client:                  l2Client,
+		SupernodeEndpoint:         supernodeEndpoint,
 		DisputeGameFactoryCaller:  disputeGameFactoryCaller,
 		DisputeGameFactoryAddress: disputeGameFactoryProxyAddr,
 	}
@@ -190,6 +220,58 @@ func DecodeSuperRootProof(raw []byte) (*SuperRoot, error) {
 	return superRoot, nil
 }
 
+// EncodeSuperRootProof is the inverse of DecodeSuperRootProof: it rebuilds the preimage the
+// light client hashes to check a super root it was given only the commitment of.
+func EncodeSuperRootProof(timestamp uint64, entries []SuperRootEntry) []byte {
+	raw := make([]byte, 0, superRootProofHeaderSize+len(entries)*superRootProofEntrySize)
+	raw = append(raw, superRootProofVersion)
+	raw = binary.BigEndian.AppendUint64(raw, timestamp)
+	for _, entry := range entries {
+		raw = append(raw, common.BigToHash(entry.ChainID).Bytes()...)
+		raw = append(raw, entry.OutputRoot.Bytes()...)
+	}
+	return raw
+}
+
+// TrustedSuperRoot returns the super root the cluster agreed on at an L2 block of the tracked
+// chain, as the preimage the light client needs. The client holds only the commitment, and a
+// super root is a flat concatenation, so a leaf cannot be proven without the whole thing.
+func TrustedSuperRoot(ctx context.Context, config *Config, l2BlockNum *big.Int) (*SuperRoot, error) {
+	header, err := config.L2Client.HeaderByNumber(ctx, l2BlockNum)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	jsonClient, err := rpc.DialContext(ctx, config.SupernodeEndpoint)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	var resp superRootAtTimestamp
+	if err = jsonClient.CallContext(ctx, &resp, "superroot_atTimestamp", hexutil.Uint64(header.Time)); err != nil {
+		return nil, errors.WithStack(err)
+	}
+	if resp.Data == nil {
+		return nil, errors.Errorf("no super root at timestamp %d", header.Time)
+	}
+	entries := make([]SuperRootEntry, 0, len(resp.Data.Super.Chains))
+	for _, chain := range resp.Data.Super.Chains {
+		chainID, ok := new(big.Int).SetString(chain.ChainID, 10)
+		if !ok {
+			return nil, errors.Errorf("unexpected chain id in super root: %s", chain.ChainID)
+		}
+		entries = append(entries, SuperRootEntry{ChainID: chainID, OutputRoot: chain.Output})
+	}
+	raw := EncodeSuperRootProof(uint64(resp.Data.Super.Timestamp), entries)
+	superRoot, err := DecodeSuperRootProof(raw)
+	if err != nil {
+		return nil, errors.WithStack(err)
+	}
+	if superRoot.RootClaim != resp.Data.SuperRoot {
+		return nil, errors.Errorf("super root mismatch: computed=%s reported=%s",
+			superRoot.RootClaim, resp.Data.SuperRoot)
+	}
+	return superRoot, nil
+}
+
 // OutputRootOf returns the output root this super root commits to for chainID, the
 // equivalent of SuperFaultDisputeGame.rootClaimByChainId.
 func (s *SuperRoot) OutputRootOf(chainID *big.Int) (common.Hash, error) {
@@ -199,6 +281,25 @@ func (s *SuperRoot) OutputRootOf(chainID *big.Int) (common.Hash, error) {
 		}
 	}
 	return common.Hash{}, errors.Errorf("chain id not found in super root proof: chainId=%s", chainID)
+}
+
+// WithOutputRoot returns the same super root with chainID's leaf replaced. The fixtures
+// fabricate the tracked chain's history, so the trusted state they are checked against has
+// to commit to the output root that history produces.
+func (s *SuperRoot) WithOutputRoot(chainID *big.Int, outputRoot common.Hash) (*SuperRoot, error) {
+	entries := make([]SuperRootEntry, len(s.Entries))
+	replaced := false
+	for i, entry := range s.Entries {
+		entries[i] = entry
+		if entry.ChainID.Cmp(chainID) == 0 {
+			entries[i].OutputRoot = outputRoot
+			replaced = true
+		}
+	}
+	if !replaced {
+		return nil, errors.Errorf("chain id not found in super root proof: chainId=%s", chainID)
+	}
+	return DecodeSuperRootProof(EncodeSuperRootProof(s.Timestamp, entries))
 }
 
 // FindL2BlockByTimestamp maps a Super Root game's l2SequenceNumber, which is a
@@ -258,6 +359,50 @@ func UnpackGameId(gameId [32]byte) (uint64, uint64, common.Address) {
 	timestamp := big.NewInt(0).SetBytes(gameId[4:12]).Uint64()
 	gameAddress := gameId[12:]
 	return gameType, timestamp, common.BytesToAddress(gameAddress)
+}
+
+// FindGameBefore returns the newest game of targetGameType whose own L1 head is below
+// l1BlockNumber. A game anchors to the L1 head its proposer saw, so a recent one sits ahead
+// of what the light client has finalized, and the history between the two cannot be built.
+func FindGameBefore(
+	ctx context.Context,
+	config *Config,
+	targetGameType uint32,
+	l1BlockNumber uint64,
+) (bindings.IDisputeGameFactoryGameSearchResult, error) {
+	var empty bindings.IDisputeGameFactoryGameSearchResult
+	gameCount, err := config.DisputeGameFactoryCaller.GameCount(nil)
+	if err != nil {
+		return empty, errors.WithStack(err)
+	}
+	for index := gameCount.Int64() - 1; index >= 0; index-- {
+		results, err := config.DisputeGameFactoryCaller.FindLatestGames(
+			nil, targetGameType, big.NewInt(index), big.NewInt(1))
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		if len(results) == 0 {
+			continue
+		}
+		_, _, gameAddress := UnpackGameId(results[0].Metadata)
+		caller, err := bindings2.NewFaultDisputeGameCaller(gameAddress, config.L1Client)
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		gameL1Head, err := caller.L1Head(nil)
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		header, err := config.L1Client.HeaderByHash(ctx, gameL1Head)
+		if err != nil {
+			return empty, errors.WithStack(err)
+		}
+		if header.Number.Uint64() < l1BlockNumber {
+			fmt.Printf("game index=%d l1Head=%d is before l1=%d\n", index, header.Number, l1BlockNumber)
+			return results[0], nil
+		}
+	}
+	return empty, errors.Errorf("no game of type %d was created before l1 block %d", targetGameType, l1BlockNumber)
 }
 
 func CreateGameProof(

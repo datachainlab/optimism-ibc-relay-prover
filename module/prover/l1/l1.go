@@ -113,6 +113,13 @@ func (pr *L1Client) BuildInitialState(ctx context.Context, blockNumber uint64) (
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get period by blockNumber=%d", blockNumber)
 	}
+	return pr.BuildInitialStateAtPeriod(ctx, period)
+}
+
+// BuildInitialStateAtPeriod builds the state a light client starts from, holding the sync
+// committee of period and the one after it. An update signed in period+1 is the newest one
+// such a state can verify.
+func (pr *L1Client) BuildInitialStateAtPeriod(ctx context.Context, period uint64) (*InitialState, error) {
 	currentSyncCommittee, err := pr.getBootstrapInPeriod(ctx, period)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get bootstrap in period %v", period)
@@ -148,6 +155,11 @@ func (pr *L1Client) BuildInitialState(ctx context.Context, blockNumber uint64) (
 		NextSyncCommittee:    *nextSyncCommittee,
 		Timestamp:            timestamp,
 	}, nil
+}
+
+// PeriodAtSlot returns the sync committee period a slot belongs to.
+func (pr *L1Client) PeriodAtSlot(slot uint64) uint64 {
+	return pr.computeSyncCommitteePeriod(pr.computeEpoch(slot))
 }
 
 func (pr *L1Client) GetPreviousPeriodByBlockNumber(ctx context.Context, blockNumber uint64) (uint64, error) {

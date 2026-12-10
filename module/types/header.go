@@ -15,7 +15,7 @@ func (*Header) ClientType() string {
 }
 
 func (h *Header) GetHeight() exported.Height {
-	return clienttypes.NewHeight(0, h.Derivation.L2BlockNumber)
+	return clienttypes.NewHeight(0, h.Derivation.ClaimedL2BlockNumber)
 }
 
 func (h *Header) ValidateBasic() error {
@@ -37,7 +37,7 @@ func (h *Header) ToLog() []interface{} {
 	})
 	var args []interface{}
 	if h.Derivation != nil {
-		args = append(args, "l2", h.Derivation.L2BlockNumber)
+		args = append(args, "claimed_l2", h.Derivation.ClaimedL2BlockNumber, "claimed_l2_timestamp", h.Derivation.ClaimedL2Timestamp)
 	}
 	if h.TrustedHeight != nil {
 		args = append(args, "trusted_l2", h.TrustedHeight.GetRevisionHeight())

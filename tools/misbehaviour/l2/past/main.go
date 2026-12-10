@@ -77,7 +77,14 @@ func run(ctx context.Context) error {
 	l1Header.ExecutionUpdate = snapshotExecutionUpdate
 	fmt.Printf("l1 state root=%s\n", common.Bytes2Hex(l1Header.ExecutionUpdate.StateRoot))
 
-	l1InitialState, err := config.ProverL1Client.BuildInitialState(ctx, l1Header.ExecutionUpdate.BlockNumber)
+	// The trusted state has to hold the committee that signed this header. A light client
+	// update is signed a period after the header it finalizes, and a state built at period p
+	// verifies signatures from p+1, so start from the period before the signature's.
+	signaturePeriod := config.ProverL1Client.PeriodAtSlot(l1Header.ConsensusUpdate.SignatureSlot)
+	if signaturePeriod == 0 {
+		return errors.New("signature slot is in the first sync committee period")
+	}
+	l1InitialState, err := config.ProverL1Client.BuildInitialStateAtPeriod(ctx, signaturePeriod-1)
 	if err != nil {
 		return errors.WithStack(err)
 	}
@@ -118,6 +125,13 @@ func run(ctx context.Context) error {
 	fmt.Printf("resolved l2=%d timestamp=%d outputRoot=%s\n", resolvedL2, superRoot.Timestamp, resolvedOutputRoot.String())
 	trustedL2Num := big.NewInt(resolvedL2.Int64() + 1)
 
+	// The light client holds only the commitment of the trusted super root, so the
+	// misbehaviour has to carry its preimage for the tracked chain's leaf to be read.
+	trustedSuperRoot, err := l2.TrustedSuperRoot(ctx, config, trustedL2Num)
+	if err != nil {
+		return errors.WithStack(err)
+	}
+
 	consStateMPProof, err := l2.CreateMessagePasserAccountProof(ctx, config, trustedL2Num)
 	if err != nil {
 		return errors.WithStack(err)
@@ -132,6 +146,11 @@ func run(ctx context.Context) error {
 		return errors.WithStack(err)
 	}
 
+	faultyTrustedSuperRoot, err := trustedSuperRoot.WithOutputRoot(l2ChainID, common.BytesToHash(faultyOutput))
+	if err != nil {
+		return errors.WithStack(err)
+	}
+
 	misbehaviour := types.Misbehaviour{
 		ClientId: "optimism-01",
 		TrustedHeight: &types2.Height{
@@ -142,6 +161,7 @@ func run(ctx context.Context) error {
 		FirstL2ToL1MessagePasserAccount: consStateMPProof,
 		LastL2ToL1MessagePasserAccount:  resolvedMPProof,
 		SuperRootProof:                  superRoot.Raw,
+		TrustedSuperRootProof:           faultyTrustedSuperRoot.Raw,
 		L2HeaderHistory:                 faultyL2History,
 		FaultDisputeGameProof:           resolvedFaultDisputeGame,
 	}
@@ -159,7 +179,7 @@ func run(ctx context.Context) error {
 	}
 
 	consState := types.ConsensusState{
-		OutputRoot:             faultyOutput,
+		SuperRoot:              faultyTrustedSuperRoot.RootClaim.Bytes(),
 		L1Slot:                 l1InitialState.Slot,
 		L1CurrentSyncCommittee: l1InitialState.CurrentSyncCommittee.AggregatePubkey,
 		L1NextSyncCommittee:    l1InitialState.NextSyncCommittee.AggregatePubkey,
@@ -210,6 +230,9 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return errors.WithStack(err)
 	}
+	// This case keeps the faulty trusted state, so the commitment check passes and the
+	// mismatch shows up where the test is aimed: the honest history does not start at the
+	// output root that state commits to.
 	misbehaviour = types.Misbehaviour{
 		ClientId: "optimism-01",
 		TrustedHeight: &types2.Height{
@@ -220,6 +243,7 @@ func run(ctx context.Context) error {
 		FirstL2ToL1MessagePasserAccount: consStateMPProof,
 		LastL2ToL1MessagePasserAccount:  resolvedMPProof,
 		SuperRootProof:                  superRoot.Raw,
+		TrustedSuperRootProof:           faultyTrustedSuperRoot.Raw,
 		L2HeaderHistory:                 honestL2History,
 		FaultDisputeGameProof:           resolvedFaultDisputeGame,
 	}
@@ -238,7 +262,11 @@ func run(ctx context.Context) error {
 
 	// The honest history only contradicts nothing if the trusted consensus state is the one
 	// it starts from, so the not-misbehaviour case needs its own initial state.
-	consState.OutputRoot = honestOutput
+	honestTrustedSuperRoot, err := trustedSuperRoot.WithOutputRoot(l2ChainID, common.BytesToHash(honestOutput))
+	if err != nil {
+		return errors.WithStack(err)
+	}
+	consState.SuperRoot = honestTrustedSuperRoot.RootClaim.Bytes()
 	notMisbehaviourConsStateBytes, err := consState.Marshal()
 	if err != nil {
 		return errors.WithStack(err)

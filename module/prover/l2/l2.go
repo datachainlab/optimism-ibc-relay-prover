@@ -34,6 +34,7 @@ type L2Client struct {
 	preimageMakerHttpClient *util.HTTPClient
 	preimageMakerEndpoint   *util.Selector[string]
 	opNodeEndpoint          string
+	supernode               *SupernodeClient
 	logger                  *log.RelayLogger
 }
 
@@ -42,6 +43,7 @@ func NewL2Client(chain *ethereum.Chain,
 	preimageMakerTimeout time.Duration,
 	preimageMakerEndpoint string,
 	opNodeEndpoint string,
+	supernodeEndpoint string,
 	logger *log.RelayLogger,
 ) *L2Client {
 	return &L2Client{
@@ -50,8 +52,21 @@ func NewL2Client(chain *ethereum.Chain,
 		preimageMakerHttpClient: util.NewHTTPClient(preimageMakerTimeout),
 		preimageMakerEndpoint:   util.NewSelector(strings.Split(preimageMakerEndpoint, ",")),
 		opNodeEndpoint:          opNodeEndpoint,
+		supernode:               NewSupernodeClient(supernodeEndpoint, opNodeTimeout),
 		logger:                  logger,
 	}
+}
+
+// SuperRootAtTimestamp returns the dependency set's super root commitment at timestamp.
+func (c *L2Client) SuperRootAtTimestamp(ctx context.Context, timestamp uint64) (common.Hash, error) {
+	resp, err := c.supernode.SuperRootAtTimestamp(ctx, timestamp)
+	if err != nil {
+		return common.Hash{}, errors.Wrapf(err, "failed to get super root: timestamp=%d", timestamp)
+	}
+	if resp.Data == nil {
+		return common.Hash{}, errors.Newf("no super root at timestamp %d", timestamp)
+	}
+	return resp.Data.SuperRoot, nil
 }
 
 func (c *L2Client) GetLatestPreimageMetadata(ctx context.Context) (*PreimageMetadata, error) {

@@ -8,12 +8,6 @@ import (
 	"net/http"
 )
 
-func (c *L2Client) SyncStatus(ctx context.Context) (*SyncStatus, error) {
-	var resp SyncStatus
-	err := c.call(ctx, "optimism_syncStatus", &resp)
-	return &resp, err
-}
-
 func (c *L2Client) OutputAtBlock(ctx context.Context, blockNumber uint64) (*OutputResponse, error) {
 	var resp OutputResponse
 	err := c.call(ctx, "optimism_outputAtBlock", &resp, hexutil.Uint64(blockNumber))

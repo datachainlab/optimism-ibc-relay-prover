@@ -29,10 +29,14 @@ import (
 )
 
 type HostPort struct {
-	L1BeaconPort int `json:"l1BeaconPort"`
-	L1GethPort   int `json:"l1GethPort"`
-	L2RollupPort int `json:"l2RollupPort"`
-	L2GethPort   int `json:"l2GethPort"`
+	L1BeaconPort  int `json:"l1BeaconPort"`
+	L1GethPort    int `json:"l1GethPort"`
+	SupernodePort int `json:"supernodePort"`
+	Chains        []struct {
+		ChainID    uint64 `json:"chainId"`
+		RollupPort int    `json:"rollupPort"`
+		GethPort   int    `json:"gethPort"`
+	} `json:"chains"`
 }
 
 type ProverTestSuite struct {
@@ -66,7 +70,7 @@ func (ts *ProverTestSuite) SetupTest() {
 	anySignerConfig, err := codectypes.NewAnyWithValue(signerConfig)
 	ts.Require().NoError(err)
 	l2Chain, err := ethereum.NewChain(context.Background(), ethereum.ChainConfig{
-		RpcAddr:    fmt.Sprintf("http://localhost:%d", hostPort.L2GethPort),
+		RpcAddr:    fmt.Sprintf("http://localhost:%d", hostPort.Chains[0].GethPort),
 		IbcAddress: string(addressHex),
 		Signer:     anySignerConfig,
 	})
@@ -94,7 +98,8 @@ func (ts *ProverTestSuite) SetupTest() {
 		Numerator:   1,
 		Denominator: 2,
 	}
-	opNodeEndpoint := fmt.Sprintf("http://localhost:%d", hostPort.L2RollupPort)
+	opNodeEndpoint := fmt.Sprintf("http://localhost:%d", hostPort.Chains[0].RollupPort)
+	supernodeEndpoint := fmt.Sprintf("http://localhost:%d", hostPort.SupernodePort)
 	l1ExecutionEndpoint := fmt.Sprintf("http://localhost:%d", hostPort.L1GethPort)
 	l1BeaconEndpoint := fmt.Sprintf("http://localhost:%d", hostPort.L1BeaconPort)
 	preimageMakerEndpoint := "http://localhost:10080"
@@ -102,7 +107,7 @@ func (ts *ProverTestSuite) SetupTest() {
 	preimageMakerTimeout := 300 * time.Second
 	logger := log.GetLogger().WithChain(l2Chain.ChainID()).WithModule(ModuleName)
 	l1Client, _ := l1.NewL1Client(context.Background(), l1BeaconEndpoint, l1ExecutionEndpoint, preimageMakerTimeout, preimageMakerEndpoint, nil, logger)
-	l2Client := l2.NewL2Client(l2Chain, opNodeTimeout, preimageMakerTimeout, preimageMakerEndpoint, opNodeEndpoint, logger)
+	l2Client := l2.NewL2Client(l2Chain, opNodeTimeout, preimageMakerTimeout, preimageMakerEndpoint, opNodeEndpoint, supernodeEndpoint, logger)
 	ts.prover = NewProver(l2Chain, l1Client, l2Client, trustingPeriod, refreshThresholdRate, maxClockDrift, 4, common.Address{}, logger)
 }
 
@@ -120,10 +125,11 @@ func (ts *ProverTestSuite) TestGetLatestFinalizedHeader() {
 	header, err := ts.prover.GetLatestFinalizedHeader(context.Background())
 	ts.Require().NoError(err)
 	h := header.(*types.Header)
-	ts.Require().True(h.Derivation.L2BlockNumber > 0)
-	output, err := ts.prover.l2Client.OutputAtBlock(context.Background(), h.Derivation.L2BlockNumber)
+	ts.Require().True(h.Derivation.ClaimedL2Timestamp > 0)
+	// The claimed post state is the dependency set's super root, not the tracked chain's output root.
+	superRoot, err := ts.prover.l2Client.SuperRootAtTimestamp(context.Background(), h.Derivation.ClaimedL2Timestamp)
 	ts.Require().NoError(err)
-	ts.Require().Equal(h.Derivation.L2OutputRoot, output.OutputRoot[:])
+	ts.Require().Equal(h.Derivation.ClaimedPostState, superRoot[:])
 }
 
 func (ts *ProverTestSuite) TestSetupHeadersForUpdateMultiRange() {
@@ -228,7 +234,7 @@ func (ts *ProverTestSuite) setupHeadersForUpdate(index int) []core.Header {
 		ts.Require().True(len(ih.AccountUpdate.AccountStorageRoot) > 0)
 		ts.Require().True(len(ih.DeterministicToLatest) > 0)
 		ts.Require().Equal(ih.TrustedHeight.RevisionHeight, nextTrusted, i)
-		nextTrusted = ih.Derivation.L2BlockNumber
+		nextTrusted = ih.Derivation.ClaimedL2BlockNumber
 		if i > 0 {
 			for j, t2d := range ih.TrustedToDeterministic {
 				ts.Require().True(t2d.ExecutionUpdate.BlockNumber >= lastT2D)
@@ -266,7 +272,7 @@ func (ts *ProverTestSuite) TestMakeHeaderChan() {
 		println("run header", header.Claimed)
 		return &types.Header{
 			Derivation: &types.Derivation{
-				L2BlockNumber: header.Claimed,
+				ClaimedL2BlockNumber: header.Claimed,
 			},
 		}, nil
 	})
@@ -277,7 +283,7 @@ func (ts *ProverTestSuite) TestMakeHeaderChan() {
 		next++
 		ts.Require().NoError(chunk.Error)
 		h := chunk.Header.(*types.Header)
-		ts.Require().Equal(h.Derivation.L2BlockNumber, next)
+		ts.Require().Equal(h.Derivation.ClaimedL2BlockNumber, next)
 		println("finish", next)
 	}
 	ts.Require().Equal(next, uint64(len(headerChunks)))
